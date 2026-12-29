@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مدقق ملفات الموظفين CSV — Saudi HR CSV Validator</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif;margin:0;background:#f6f8fb;color:#12233a}
+  main{max-width:920px;margin:0 auto;padding:28px 18px 48px}
+  h1{font-size:28px;margin:0 0 8px} p.lead{color:#44566e;line-height:1.8;margin:0 0 20px}
+  .card{background:#fff;border:1px solid #dbe4ef;border-radius:16px;padding:20px;margin-bottom:16px}
+  textarea{width:100%;box-sizing:border-box;min-height:170px;border:1px solid #c6d2e0;border-radius:12px;padding:12px;font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left}
+  button{background:#0b5cad;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer;margin-inline-end:8px}
+  button.secondary{background:#e8eff7;color:#12233a}
+  table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}
+  th,td{border-bottom:1px solid #e3eaf2;padding:9px;text-align:start;vertical-align:top}
+  .ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}
+  code{background:#eef3f8;padding:2px 6px;border-radius:6px;direction:ltr;display:inline-block}
+  .note{color:#5a6b80;font-size:14px;line-height:1.8}
+</style>
+</head>
+<body>
+<main>
+  <h1>مدقق ملفات الموظفين CSV</h1>
+  <p class="lead">أداة مفتوحة المصدر تعمل بالكامل داخل متصفحك لفحص ملف موظفين قبل استيراده إلى أي نظام موارد بشرية: تكرار الرقم الوظيفي، صيغة الجوال السعودي، صحة الآيبان السعودي (SA) بخوارزمية Mod-97، والراتب. لا تُرفع بياناتك إلى أي خادم.</p>
+
+  <section class="card">
+    <p class="note">الأعمدة المتوقعة في السطر الأول: <code>employee_id,name,mobile,iban,salary</code></p>
+    <textarea id="input" aria-label="CSV input" placeholder="employee_id,name,mobile,iban,salary"></textarea>
+    <p>
+      <button id="check" type="button">افحص الملف</button>
+      <button id="sample" type="button" class="secondary">جرّب بيانات تجريبية</button>
+      <label class="secondary" style="display:inline-block;padding:11px 18px;border-radius:10px;cursor:pointer;background:#e8eff7">
+        اختر ملف CSV <input id="file" type="file" accept=".csv,text/csv" hidden>
+      </label>
+    </p>
+    <div id="result" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <h2>الخصوصية</h2>
+    <p class="note">الفحص يتم محليًا في المتصفح فقط. لا تستخدم بيانات موظفين حقيقية في النسخ العامة أو لقطات الشاشة؛ جرّب أولًا ببيانات وهمية.</p>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], next = text[i + 1];
+    if (quoted) {
+      if (ch === '"' && next === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(cell.trim()); cell = ""; }
+    else if (ch === "\n") { row.push(cell.trim()); rows.push(row); row = []; cell = ""; }
+    else if (ch !== "\r") cell += ch;
+  }
+  if (cell.length || row.length) { row.push(cell.trim()); rows.push(row); }
+  return rows.filter(r => r.some(c => c !== ""));
+}
+
+function validSaudiMobile(value) {
+  const v = String(value || "").replace(/[\s-]/g, "");
+  return /^05\d{8}$/.test(v) || /^\+9665\d{8}$/.test(v) || /^9665\d{8}$/.test(v);
+}
+
+function validSaudiIban(value) {
+  const iban = String(value || "").replace(/\s/g, "").toUpperCase();
+  if (!/^SA\d{22}$/.test(iban)) return false;
+  const rearranged = iban.slice(4) + iban.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const digits = ch >= "A" && ch <= "Z" ? String(ch.charCodeAt(0) - 55) : ch;
+    for (const d of digits) remainder = (remainder * 10 + Number(d)) % 97;
+  }
+  return remainder === 1;
+}
+
+function validate(text) {
+  const rows = parseCsv(text);
+  if (rows.length < 2) return [{ line: "-", issue: "الملف يحتاج سطر عناوين وسطر بيانات واحدًا على الأقل." }];
+  const header = rows[0].map(h => h.toLowerCase());
+  const required = ["employee_id", "name", "mobile", "iban", "salary"];
+  const missing = required.filter(c => !header.includes(c));
+  if (missing.length) return [{ line: 1, issue: "أعمدة ناقصة: " + missing.join(", ") }];
+  const idx = Object.fromEntries(required.map(c => [c, header.indexOf(c)]));
+  const seen = new Map(), issues = [];
+  rows.slice(1).forEach((r, i) => {
+    const line = i + 2;
+    const id = r[idx.employee_id] || "", name = r[idx.name] || "";
+    if (!id) issues.push({ line, issue: "الرقم الوظيفي فارغ." });
+    else if (seen.has(id)) issues.push({ line, issue: "رقم وظيفي مكرر (ظهر أولًا في السطر " + seen.get(id) + ")." });
+    else seen.set(id, line);
+    if (!name) issues.push({ line, issue: "اسم الموظف فارغ." });
+    if (!validSaudiMobile(r[idx.mobile])) issues.push({ line, issue: "رقم الجوال ليس بصيغة سعودية صحيحة (05xxxxxxxx أو +9665xxxxxxxx)." });
+    if (!validSaudiIban(r[idx.iban])) issues.push({ line, issue: "الآيبان السعودي غير صحيح الصيغة أو رقم التحقق." });
+    const salary = Number(String(r[idx.salary] || "").replace(/,/g, ""));
+    if (!Number.isFinite(salary) || salary <= 0) issues.push({ line, issue: "الراتب يجب أن يكون رقمًا أكبر من صفر." });
+  });
+  return issues;
+}
+
+function render() {
+  const issues = validate($("input").value);
+  if (!issues.length) {
+    $("result").innerHTML = '<p class="ok">لا توجد أخطاء في الفحوصات الحالية.</p>';
+    return;
+  }
+  const body = issues.map(x => "<tr><td>" + x.line + "</td><td>" + x.issue + "</td></tr>").join("");
+  $("result").innerHTML = '<p class="bad">وجدنا ' + issues.length + ' ملاحظة:</p><table><thead><tr><th>السطر</th><th>المشكلة</th></tr></thead><tbody>' + body + "</tbody></table>";
+}
+
+$("check").addEventListener("click", render);
+$("sample").addEventListener("click", () => {
+  $("input").value = [
+    "employee_id,name,mobile,iban,salary",
+    "1001,موظف تجريبي,0500000000,SA0380000000608010167519,5000",
+    "1001,موظفة تجريبية,123,SA0000000000000000000000,-1"
+  ].join("\n");
+  render();
+});
+$("file").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $("input").value = await file.text();
+  render();
+});
+</script>
+</body>
+</html>
